@@ -79,7 +79,7 @@ sequenceDiagram
 - **Tài liệu tri thức (`knowledge/faq.md`):** 20 mục quy chế đào tạo và hỗ trợ sinh viên (đăng ký/rút học phần, tín chỉ, thang điểm và GPA, qua môn, học lại/cải thiện, cấm thi, nghỉ ốm có phép, hoãn thi, phúc khảo, cảnh báo học vụ, học bổng, học phí và gia hạn học phí, bảo lưu, thực tập tốt nghiệp, xét tốt nghiệp và chuẩn đầu ra ngoại ngữ, xin bảng điểm/giấy xác nhận sinh viên, chuyển ngành/song bằng, liên hệ Phòng Đào tạo và Phòng Công tác Sinh viên), tối ưu ngắn gọn 1–3 câu cho TTS tiếng Việt.
 - **Bộ đánh giá retrieval (`eval/questions.json`):** 20 câu hỏi gồm 15 câu trong phạm vi (văn nói, không dấu, diễn đạt khác heading) và 5 câu ngoài phạm vi (`"expect": null` — giá vàng, thời tiết, đặt phòng thư viện, điểm chuẩn tuyển sinh, phí gửi xe ký túc xá).
 - **Thông tin nhóm & phân công:** xem [`TEAM.md`](TEAM.md).
-- **Bài nâng cao A–D** (thiết kế và số đo trong [`ARCHITECTURE.md`](ARCHITECTURE.md)):
+- **Bài nâng cao A–E** (thiết kế và số đo trong [`ARCHITECTURE.md`](ARCHITECTURE.md)):
 
 | Bài | Bật / chỉnh trong `.env` | Làm gì |
 | --- | --- | --- |
@@ -87,6 +87,7 @@ sequenceDiagram
 | B. Tool thứ hai | `SCHEDULE_PATH=knowledge/schedule.json` (để trống thì tắt) | Tool `get_academic_schedule` (hạn đăng ký, lịch thi, công bố điểm… kèm số ngày còn lại) và `get_current_time` |
 | C. Đo latency tự động | Luôn bật | Mỗi lượt ghi một dòng `metrics` (người dùng ngừng nói → bot phát tiếng) vào transcript |
 | D. Xử lý im lặng | `USER_IDLE_TIMEOUT_SECS=15` (`0` = tắt, hoặc 5–120) | Im lặng lần 1: hỏi "Bạn còn câu hỏi nào không?"; lần 2: chào và kết thúc phiên |
+| E. Speech-to-speech | `PIPELINE_MODE=cascade\|realtime` (mặc định `cascade`), `REALTIME_MODEL=gpt-realtime-2.1-mini` | Một model OpenAI Realtime nghe và nói thay STT + LLM + TTS. Vẫn dùng chung VAD, 3 tool, transcript và đo latency. Chỉ cần `OPENAI_API_KEY` |
 
 Lệnh bổ sung:
 
@@ -94,6 +95,7 @@ Lệnh bổ sung:
 voice-agent latency logs/transcript-*.jsonl   # offline: mean, p50, p90 từng phiên (-v: từng lượt)
 voice-agent eval --mode hybrid                # so retrieval keyword | embedding | hybrid (cần key thật)
 voice-agent ask --mode embedding "khất nộp tiền trường được không"
+PIPELINE_MODE=realtime voice-agent run        # Bài E (PowerShell: $env:PIPELINE_MODE = "realtime")
 ```
 
 ### Cấu hình CP4
@@ -118,6 +120,25 @@ $env:TTS_VOICE = "marin"
 $env:TTS_SPEED = "1.0"
 $env:USER_IDLE_TIMEOUT_SECS = "15"
 $env:SCHEDULE_PATH = "knowledge/schedule.json"
+.\.venv\Scripts\voice-agent.exe run
+```
+
+### Cấu hình CP5 (provider OpenRouter)
+
+Lúc chạy CP5, tài khoản OpenAI của nhóm hết credit (HTTP 429 `credit_balance_exhausted`), nên nhóm
+thêm provider `openrouter`. Một `OPENROUTER_API_KEY` gọi **cùng model** LLM `gpt-4.1-mini` và STT
+`gpt-4o-mini-transcribe` (code tự thêm tiền tố `openai/`). OpenRouter không có
+`gpt-realtime-2.1-mini`, nên TTS đổi sang `google/gemini-3.8-flash-lite-tts` giọng `Kore`. Thử
+`gpt-audio-mini` trước thì rẻ và nhanh hơn, nhưng nó đọc kèm câu bịa nên bị loại. Lý do chọn và số
+đo nằm ở [ARCHITECTURE mục 2](ARCHITECTURE.md#2-thành-phần-và-cấu-hình-chốt). Giữ nguyên các biến
+#2 ở trên rồi thêm:
+
+```powershell
+$env:LLM_PROVIDER = "openrouter"
+$env:STT_PROVIDER = "openrouter"
+$env:TTS_PROVIDER = "openrouter"
+$env:TTS_MODEL = "google/gemini-3.8-flash-lite-tts"
+$env:TTS_VOICE = "Kore"
 .\.venv\Scripts\voice-agent.exe run
 ```
 
