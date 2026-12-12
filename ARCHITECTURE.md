@@ -62,6 +62,45 @@ có lúc ngập ngừng ("ờ… cho em hỏi…") hoặc dùng từ khác tài 
 - Ngoài phạm vi (giá vàng, thời tiết, đặt phòng thư viện, điểm chuẩn tuyển sinh, ký túc xá, gửi xe…):
   bot từ chối lịch sự và gợi ý hỏi chủ đề học vụ.
 
+### Pipeline realtime (Bài nâng cao E)
+
+Khi đặt `PIPELINE_MODE=realtime`, một model OpenAI Realtime (`REALTIME_MODEL=gpt-realtime-2.1-mini`)
+nghe thẳng âm thanh và nói ra âm thanh, thay cho cả ba khâu STT, LLM và TTS. Mặc định vẫn là `cascade`,
+nên CI và cấu hình chốt không đổi.
+
+```mermaid
+flowchart LR
+    U(["🧑 Sinh viên"]) -->|giọng nói| IN["WebRTC"]
+    IN --> UA["User aggregator<br/>Silero VAD + smart-turn v3<br/>(giống cascade)"]
+    UA -->|"âm thanh + hết lượt<br/>(turn_detection=False)"| RT["OpenAI Realtime<br/>gpt-realtime-2.1-mini<br/>giọng TTS_VOICE · TTS_SPEED"]
+    RT <-->|search_knowledge| KB[("📚 faq.md")]
+    RT <-->|"get_academic_schedule<br/>get_current_time"| SCH[("📅 schedule.json")]
+    RT -->|âm thanh| OUT["WebRTC"] -->|giọng nói| U
+    RT -.->|"bản chép lời phụ<br/>STT_MODEL"| LOG[("📝 transcript")]
+    OBS["LatencyObserver"] -.-> LOG
+
+    classDef io fill:#e3f2fd,stroke:#1e88e5,color:#0d47a1
+    classDef ai fill:#ede7f6,stroke:#5e35b1,color:#311b92
+    classDef data fill:#fff8e1,stroke:#f9a825,color:#5d4037
+    classDef bonus fill:#e8f5e9,stroke:#43a047,color:#1b5e20
+    class U,IN,OUT io
+    class UA,RT ai
+    class KB,SCH,LOG data
+    class OBS bonus
+```
+
+- **Chốt lượt giống cascade.** Nhóm tắt VAD phía server (`turn_detection=False`). Silero VAD và
+  smart-turn cục bộ vẫn quyết định khi nào người dùng nói xong. Vì vậy `LatencyObserver`, ngắt lời và
+  `USER_IDLE_TIMEOUT_SECS` chạy y như cascade, và hai chế độ được đo cùng một mốc.
+- **Giữ nguyên tool và prompt.** Ba tool được đăng ký giống hệt, system prompt chỉ thêm một quy tắc
+  riêng cho realtime: gọi tool ngay, không nói câu đệm, khi từ chối chỉ gợi ý chủ đề học vụ (xem mục 4).
+- **Câu nói cố định.** Realtime không có TTS riêng nên câu chào và hai câu nhắc khi im lặng được gửi
+  thành chỉ dẫn "nói đúng nguyên văn". Chỉ sau khi bot nói xong câu chào tạm biệt mới gửi `EndFrame`.
+- **Transcript.** OpenAI chép lời người dùng bằng `STT_MODEL` chỉ để ghi log. Model realtime nghe
+  âm thanh gốc chứ không đọc bản chép này. Câu người dùng được ghi qua sự kiện
+  `on_user_turn_message_added`. Code nằm trong `build_realtime_llm` của
+  [services.py](src/voice_agent/services.py) và [bot.py](src/voice_agent/bot.py).
+
 ## 2. Thành phần và cấu hình chốt
 
 | Thành phần | Provider / model | Tham số chính | Lý do chọn |
@@ -72,8 +111,37 @@ có lúc ngập ngừng ("ờ… cho em hỏi…") hoặc dùng từ khác tài 
 | VAD / turn-taking | Silero VAD và smart-turn v3 | `VAD_STOP_SECS=0.8`, `VAD_CONFIDENCE=0.7`, `ALLOW_INTERRUPTIONS=true`, `USER_IDLE_TIMEOUT_SECS=15` | Ở #2, 3/14 lượt phải chờ hết 3 s. Khi im lặng, bot hỏi lại một lần rồi chào và đóng phiên nếu người dùng vẫn im lặng. |
 | Knowledge base | 20 mục trong [FAQ](knowledge/faq.md) | `KB_RETRIEVAL_MODE=keyword`, `KB_TOP_K=2`, `KB_MIN_SCORE=0.2` | Đạt 20/20 câu đánh giá văn bản và không cần gọi thêm API tìm kiếm. |
 | Lịch học vụ | 13 mốc và giờ tiếp sinh viên của hai phòng | `SCHEDULE_PATH=knowledge/schedule.json`, UTC+7 | Tính số ngày còn lại theo ngày hỏi. Ví dụ ngày 12/12/2026 còn 13 ngày đến hạn 25/12. |
+| Pipeline | Cascade ở trên. Tuỳ chọn OpenAI Realtime `gpt-realtime-2.1-mini` (Bài nâng cao E) | `PIPELINE_MODE=cascade`, `REALTIME_MODEL=gpt-realtime-2.1-mini` | Realtime phát tiếng sớm hơn 1,67 s nhưng câu trả lời thật chỉ sớm hơn 0,17 s. Chi phí ước tính gấp 1,8 lần. Xem mục 4. |
 
-Đây là cấu hình **#2** dùng cho CP5. Xem [cách chạy bằng PowerShell](README.md#cấu-hình-cp4).
+Đây là cấu hình **#2** chốt ở CP4. Xem [cách chạy bằng PowerShell](README.md#cấu-hình-cp4). CP5
+giữ nguyên mọi tham số #2 nhưng đổi provider, xem phần dưới.
+
+### Provider ở CP5: OpenRouter
+
+Lúc bắt đầu CP5 (22:05 ngày 12/12/2026), tài khoản OpenAI của nhóm hết credit: request 1 token trả
+HTTP 429 `credit_balance_exhausted`. Nhóm thêm provider `openrouter`
+([openrouter.py](src/voice_agent/openrouter.py), nhánh `openrouter` trong
+[services.py](src/voice_agent/services.py)). LLM `gpt-4.1-mini` và STT `gpt-4o-mini-transcribe` giữ
+đúng model, chỉ đổi `base_url` và thêm tiền tố `openai/`. OpenRouter không có
+`gpt-realtime-2.1-mini`, nên TTS phải đổi. Nhóm đo các TTS rẻ có tiếng Việt trước khi chọn:
+
+| TTS qua OpenRouter | Cách gọi | TTFB | Đọc đúng chữ? | Kết quả |
+| --- | --- | --- | --- | --- |
+| `openai/gpt-audio-mini`, giọng `marin` | Chat completions stream, kèm chỉ dẫn đọc nguyên văn | 1,1–1,4 s | Không. Phiên `eb8eb938`: 9/25 lượt đọc kèm từ 5 từ trở lên không có trong câu trả lời, tổng 318 từ. Ví dụ câu từ chối thời tiết bị đọc thành lời mời tra cứu thời tiết | Loại, dù rẻ nhất (khoảng 0,00035 USD một câu) |
+| `google/gemini-3.8-flash-lite-tts`, giọng `Kore` | `/audio/speech`, PCM 24 kHz, không stream | 2,4–3,7 s, trung bình 3,23 s | Có, xem EVALUATION mục 4 | **Chốt cho CP5** |
+| `google/gemini-2.5-flash-tts` | `/audio/speech` | 6,2 s cho 2 câu | Có | Chậm hơn bản lite |
+| `qwen/qwen-audio-3.1-tts-flash`, `mistralai/voxtral-mini-tts-3-0` | `/audio/speech` | — | Lỗi 400 và 404 với tiếng Việt | Không dùng được |
+
+| Cùng tham số #2 | Latency TB / p90 (observer) | Đúng trong phạm vi | Từ chối đúng | Chi phí đo được |
+| --- | --- | --- | --- | --- |
+| CP4, OpenAI trực tiếp (14 lượt) | 5,11 / 6,35 s | 14/14 đúng trọng tâm | Có | Ước tính 0,0079 USD một câu |
+| CP5, OpenRouter + `gpt-audio-mini` (`eb8eb938`, 26 lượt) | 6,83 / 7,92 s | 15/15 (transcript) | 4/5 | 0,069 USD cả phiên, gồm 2 phiên thử video chạy cùng lúc |
+| CP5, OpenRouter + Gemini TTS (`9d5bbb82`, 26 lượt) | 8,43 / 10,14 s | 15/15 | 4/5 | 0,119 USD cả phiên, gồm phiên quay video chạy cùng lúc; tối đa khoảng 0,004 USD một lượt |
+
+Đổi TTS làm bot nói chậm hơn: TTS Gemini không stream, nên phải chờ tổng hợp xong cả câu đầu mới
+phát. STT qua OpenRouter có TTFB khoảng 2,2 s, CP4 là 1,63 s. Nhóm chấp nhận chậm hơn để tiếng bot
+nói khớp đúng câu trả lời đã grounding. Khi tài khoản OpenAI có credit lại, chỉ cần bỏ ba biến
+`*_PROVIDER=openrouter` là quay về đúng cấu hình #2.
 
 ## 3. Grounding và an toàn
 
@@ -191,16 +259,105 @@ chỉ, một câu về F bỏ quy định cải thiện D/C và một câu cấm
 0,91 s. Với 14 lượt mỗi cấu hình và không lần nói chen nào, chưa thể kết luận
 VAD 0,8 s giảm cắt lời. Cần thử lại câu ngập ngừng bằng mic ở CP5.
 
+### Bài nâng cao E: cascade so với speech-to-speech
+
+Tối 12/12/2026 (21:30–21:48), nhóm chạy chế độ realtime bằng đúng client aiortc, giọng hỏi
+`sage` và 7 câu đã dùng ở CP4. Các tham số khác giữ như #2: `VAD_STOP_SECS=0.8`, `KB_TOP_K=2`,
+keyword, giọng `marin`. Số liệu cascade lấy lại từ hai phiên #2 ở trên. Script
+`tmp/khoi_bonus_e_analyze.py` ghép log server, log client và transcript theo từng câu hỏi.
+
+Có hai độ trễ phía server, cùng tính từ lúc phát hết câu hỏi. **Âm thanh đầu** là lúc bot bắt
+đầu phát tiếng. **Câu trả lời** là lúc bot bắt đầu đọc nội dung lấy từ tool. Hai mốc này lệch
+nhau khi model realtime nói một câu đệm như "để mình tra tài liệu nhé" trước khi gọi tool.
+
+| Cấu hình | ID phiên | Đúng trọng tâm | Đủ ý | Âm thanh đầu TB / p90 (s) | Câu trả lời TB / p90 (s) | Có câu đệm | USD / câu (ước tính) |
+| --- | --- | ---: | ---: | --- | --- | ---: | ---: |
+| Cascade #2 | `b7cbe49d`, `39b0dd2f` | 14/14 | 10/14 | 5,22 / 6,45 | 5,22 / 6,45 | 0/14 | 0,0079 |
+| E0: realtime, prompt như cascade | `dd59aa46` | 7/7 | 6/7 | 2,36 / 3,40 | 5,93 / 7,49 | 6/7 | 0,0144 |
+| E1: E0 + quy tắc tiếng Việt "không nói câu đệm" | `7989c7a2` | 7/7 | 5/7 | 2,69 / 4,88 | 6,57 / 8,09 | 6/7 | 0,0152 |
+| **E2: E1 + chỉ dẫn tiếng Anh, chốt** | `81b7a3d8`, `a1df69e9` | **14/14** | **11/14** | **3,55 / 5,89** | **5,05 / 6,99** | **4/14** | **0,0144** |
+
+```mermaid
+xychart-beta
+    title "Cascade #2 so với realtime: âm thanh đầu (cột) và câu trả lời (đường)"
+    x-axis ["Cascade #2", "E0", "E1", "E2"]
+    y-axis "Giây" 0 --> 8
+    bar [5.22, 2.36, 2.69, 3.55]
+    line [5.22, 5.93, 6.57, 5.05]
+```
+
+- **Latency.** Ở E0, model nói câu đệm ở 6/7 lượt rồi mới gọi tool. Câu đệm dài khoảng 4 s, và
+  Pipecat chỉ cho model đọc kết quả tool sau khi bot nói xong câu đệm. Vì vậy âm thanh đầu đến
+  sau 2,36 s nhưng câu trả lời thật đến sau 5,93 s, chậm hơn cascade. Quy tắc tiếng Việt ở E1 không
+  có tác dụng. Thêm chỉ dẫn tiếng Anh ở E2 thì câu đệm giảm còn 4/14. Trong 10 lượt không có câu đệm,
+  câu trả lời đến sau trung bình 4,20 s. Câu ngoài phạm vi và câu dài về học phí vẫn mất 5,7–5,9 s.
+  Theo `LatencyObserver`, khoảng 3 s trong số đó là lúc smart-turn chờ chốt lượt (VAD dừng đến bot
+  nói 4,8–5,0 s, hết lượt đến bot nói 1,8–2,0 s). Khâu này giống hệt cascade.
+- **Chất lượng tiếng Việt.** Cascade đọc đúng câu chữ do `gpt-4.1-mini` viết. Theo bản chép lời
+  câu bot nói, realtime có lúc đọc "3 chấm 2" thay vì "3 phẩy 2" và dùng từ lạ "chậm chẽ". Bản chép
+  lời phụ phía người dùng nghe "tiền trường" thành "tiền trốn", "tiền trôn", "tiền trồn", nhưng model
+  vẫn trả lời đúng mục gia hạn vì nó nghe âm thanh gốc. Độ tự nhiên của giọng cần người nghe chấm
+  thêm ở CP5.
+- **Grounding.** Cả 28 lượt realtime đều gọi đúng tool trước khi trả lời. Câu giải bóng đá luôn
+  nhận `found=false` và bị từ chối. Mọi chi tiết trong câu trả lời đều có trong `faq.md` hoặc
+  `schedule.json`. Với câu hỏi về hạn đăng ký, cả 4 phiên đều nói đúng còn 13 ngày nhưng không nêu ngày
+  mở 14/12. Hai phiên còn diễn đạt sai: `dd59aa46` nói "từ ngày 25/12", `a1df69e9` gọi đợt đăng ký là
+  "học kỳ 2 bắt đầu từ 14/12". Phiên `7989c7a2` có một lần bot nói chen vào lúc người hỏi ngập ngừng,
+  vì model trả lời nhanh hơn khoảng ngừng 1 s. Cascade #2 không gặp lần nào.
+- **Chi phí.** Đây là ước tính theo token ghi trong log và giá tham khảo ngày 12/12/2026: realtime
+  mini $10 cho 1 triệu token âm thanh vào, $20 cho âm thanh ra, $0,60 và $2,40 cho văn bản; `gpt-4.1-mini`
+  $0,40 và $1,60; STT $0,003 mỗi phút. TTS của cascade cũng dùng model realtime, nên âm thanh ra được
+  tính theo số giây bot nói nhân 19,8 token/giây đo được ở realtime. Realtime đắt gấp khoảng 1,8 lần,
+  chủ yếu vì mỗi phiên tốn khoảng $0,035 cho token âm thanh đầu vào, còn STT của cascade chỉ khoảng
+  $0,0024.
+
+**Nhóm giữ `PIPELINE_MODE=cascade` làm cấu hình chốt** và để realtime là tuỳ chọn. Realtime phát
+tiếng sớm hơn 1,67 s nhưng câu trả lời thật chỉ sớm hơn 0,17 s, câu đệm vẫn còn ở 4/14 lượt,
+chi phí cao gấp 1,8 lần và lỗi diễn đạt lịch học vụ khó kiểm soát hơn. Giới hạn của phép đo:
+giọng hỏi là giọng tổng hợp, mỗi chế độ chỉ có 14 lượt, giá lấy từ trang tổng hợp bên ngoài chứ
+không phải hoá đơn. Ở 21:47 phiên `a1df69e9` đang thử Bài D thì tài khoản hết credit (lỗi 429), nên
+phần im lặng ở chế độ realtime mới có unit test, chưa đo trực tiếp.
+
 ## 5. Failure policy
 
 | Tình huống | Hành vi mong muốn | Đã kiểm tra? |
 | --- | --- | --- |
-| Câu hỏi ngoài tài liệu | Từ chối lịch sự, gợi ý chủ đề khác | TODO |
-| STT nghe sai / câu mơ hồ | Hỏi lại một câu ngắn | TODO |
-| Người dùng ngắt lời | TODO | TODO |
-| Provider lỗi 401/429/timeout | TODO | TODO |
-| Người dùng im lặng lâu | TODO | TODO |
+| Câu hỏi ngoài tài liệu | Từ chối lịch sự, gợi ý chủ đề khác | Có. Eval offline có 5/5 câu ngoài phạm vi nhận `found=false`. Câu giải bóng đá bị từ chối ở 10/10 phiên cascade CP4 và 4/4 phiên realtime. |
+| STT nghe sai / câu mơ hồ | Hỏi lại một câu ngắn | Có. Phiên `e5c482a9`: STT nghe sai, bot hỏi lại ở câu 2 và 3. Phiên `2b0553f8` hỏi lại câu điểm F. Riêng phiên `9dc152c8`, STT nghe F thành "FT" lẫn chữ Hán, tool không tìm thấy, bot nói chưa có thông tin và xin người dùng nói rõ hơn chứ không đoán. |
+| Người dùng ngắt lời | Bot dừng ngay, bỏ phần chưa nói, nghe và trả lời câu mới (`ALLOW_INTERRUPTIONS=true`) | Có. Realtime `dd59aa46`: 0,5 s sau khi người dùng nói chen, bot dừng (`interrupted: true`). Cascade CP5 `9d5bbb82`: nói chen 1,98 s sau khi bot bắt đầu trả lời; VAD bắt lúc 23:43:33.441, server phát `broadcasting interruption` cùng lúc, phần còn lại bị bỏ, bot trả lời câu học bổng. Video demo cũng có `botStoppedSpeaking` ngay khi nói chen. Điểm yếu: transcript cascade không ghi lượt trả lời bị ngắt. |
+| Provider lỗi 401/429/timeout | Báo lỗi trước khi chạy nếu có thể. Khi đang chạy: không bịa, phiên không sập, ghi lỗi đã che key | Có cho 401 và 429, chưa thử timeout. `voice-agent check --online` báo `HTTP 401` với key sai. Phiên `58a96451` dùng key sai: bot im lặng ở cả hai câu, transcript có 20 dòng `provider_error` (key che thành `sk-***`). Phiên `a1df69e9` hết credit giữa chừng (429): log có ERROR, bot không nói. Điểm yếu: người dùng chỉ nghe im lặng, không có thông báo bằng giọng. |
+| Người dùng im lặng lâu | Sau 15 s hỏi "Bạn còn câu hỏi nào không?", thêm 15 s nữa thì chào và tự kết thúc phiên | Có ở cascade. Phiên `acf44b3e` hỏi lại sau 14,999 s, chào và đóng kết nối sau 15,042 s. CP5 lặp lại đúng ở `eb8eb938` và `9d5bbb82` (client nghe câu nhắc sau 16,1 s vì cộng thời gian TTS, rồi server đóng kết nối). Realtime mới có unit test, vì lần thử trực tiếp (`a1df69e9`) trúng lúc hết credit. |
 
 ## 6. Reproducibility
 
-TODO: phiên bản Python, `pipecat-ai`, model, lệnh chạy, phần cứng/mạng khi đo latency.
+- **Máy đo:** Windows 11 Home, Intel Core i5-1235U, RAM 15,7 GB, Wi-Fi Intel Wireless-AC 9560, kết
+  nối tới OpenAI từ Việt Nam. Server WebRTC chạy trên `localhost:7860`. Thời gian đo ngày 12/12/2026
+  (giờ Việt Nam): CP4 từ 19:42 đến 20:20, Bài nâng cao E từ 21:30 đến 21:48, CP5 qua OpenRouter từ
+  23:10 đến 23:45.
+- **Phần mềm:** Python 3.11.18 trong `.venv`, `pipecat-ai` 1.18.0, `openai` 3.68.0. CI GitHub Actions
+  chạy Ubuntu với Python 3.12 (`ruff`, `pytest`, `voice-agent eval` với key giả).
+- **Model:** STT `gpt-4o-mini-transcribe`, LLM `gpt-4.1-mini`, TTS `gpt-realtime-2.1-mini` giọng
+  `marin`, embedding `text-embedding-3-small` (chỉ dùng khi `KB_RETRIEVAL_MODE` là embedding hoặc
+  hybrid), realtime `gpt-realtime-2.1-mini`. CP5 gọi qua OpenRouter: `openai/gpt-4o-mini-transcribe`,
+  `openai/gpt-4.1-mini` và TTS `google/gemini-3.8-flash-lite-tts` giọng `Kore` (mục 2).
+- **Cấu hình:** `.env.example` liệt kê mọi biến. Cấu hình chốt #2 nằm ở
+  [README](README.md#cấu-hình-cp4). Không commit `.env` và `logs/`.
+- **Lệnh:**
+
+  ```powershell
+  pip install -e ".[dev]"            # trong .venv
+  voice-agent check --online         # cấu hình và key
+  voice-agent eval                   # retrieval offline: 100% (20/20)
+  voice-agent run                    # cascade, mở http://localhost:7860/client
+  $env:PIPELINE_MODE = "realtime"; voice-agent run   # Bài nâng cao E
+  # CP5: thêm biến provider openrouter như README "Cấu hình CP5"
+  voice-agent latency logs\transcript-<id>.jsonl     # mean, p50, p90
+  ```
+
+- **Cách đo latency:** `LatencyObserver` đo phía bot. Ở CP4 và Bài E, nhóm còn đo phía client
+  bằng client aiortc chạy cùng máy, phát giọng hỏi tổng hợp `sage`. Script và audio của client chỉ
+  nằm trên máy (thư mục `tmp/`, không nộp). Muốn đo lại thì hỏi bằng mic ở `/client` rồi chạy
+  `voice-agent latency` trên transcript.
+- **CP5:** cùng client aiortc hỏi 26 lượt bằng giọng tổng hợp `Puck` (Gemini TTS), có ghi lại tiếng
+  bot từng câu và cho `gpt-4o-mini-transcribe` nghe lại, để so tiếng bot nói với câu trong
+  transcript. Chi phí lấy từ mức đã dùng của key OpenRouter (`GET /api/v1/key`) trước và sau phiên.
