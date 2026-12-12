@@ -1,0 +1,115 @@
+{
+  "name": "Lịch học vụ Đại học Phoenix năm học 2026-2027",
+  "utc_offset_hours": 7,
+  "events": [
+    {
+      "title": "Sinh viên tự đánh giá điểm rèn luyện học kỳ 1 năm học 2026-2027",
+      "start": "2026-12-07",
+      "end": "2026-12-18",
+      "keywords": ["điểm rèn luyện", "đánh giá rèn luyện", "phiếu rèn luyện"],
+      "note": "Sinh viên tự chấm điểm rèn luyện trên cổng thông tin sinh viên. Điểm rèn luyện từ 80 trở lên là một điều kiện xét học bổng khuyến khích học tập."
+    },
+    {
+      "title": "Đăng ký học phần học kỳ 2 năm học 2026-2027",
+      "start": "2026-12-14",
+      "end": "2026-12-25",
+      "keywords": ["đăng ký học phần", "đăng ký tín chỉ", "đăng ký môn học", "mở cổng đăng ký"],
+      "note": "Đăng ký trực tuyến trên cổng thông tin sinh viên theo lịch mở cổng của từng khóa, tối thiểu 12 và tối đa 24 tín chỉ."
+    },
+    {
+      "title": "Nghỉ Tết Dương lịch 2027",
+      "start": "2027-01-01",
+      "end": "2027-01-01",
+      "keywords": ["nghỉ lễ", "Tết Dương lịch", "năm mới", "ngày nghỉ"],
+      "note": "Toàn trường nghỉ học, các phòng ban không tiếp sinh viên.",
+      "office_closed": true
+    },
+    {
+      "title": "Thi cuối kỳ học kỳ 1 năm học 2026-2027",
+      "start": "2027-01-04",
+      "end": "2027-01-16",
+      "keywords": ["lịch thi", "thi cuối kỳ", "kiểm tra cuối kỳ", "thi học kỳ"],
+      "note": "Lịch thi từng môn xem trên cổng thông tin sinh viên. Vắng thi vì lý do đột xuất thì nộp đơn xin hoãn thi trong vòng 48 giờ kể từ giờ thi."
+    },
+    {
+      "title": "Nộp hồ sơ xét tốt nghiệp đợt tháng 3 năm 2027",
+      "start": "2027-01-18",
+      "end": "2027-01-29",
+      "keywords": ["xét tốt nghiệp", "hồ sơ tốt nghiệp", "ra trường", "nộp chứng chỉ tiếng Anh"],
+      "note": "Nộp đơn xét tốt nghiệp kèm bản sao chứng chỉ tiếng Anh bậc 4 hoặc IELTS từ 6 chấm 0 tại Phòng Đào tạo."
+    },
+    {
+      "title": "Công bố điểm thi cuối kỳ học kỳ 1",
+      "start": "2027-01-22",
+      "end": "2027-01-22",
+      "keywords": ["công bố điểm", "xem điểm", "có điểm thi", "kết quả học tập"],
+      "note": "Điểm được công bố trên cổng thông tin sinh viên."
+    },
+    {
+      "title": "Nhận đơn phúc khảo điểm thi học kỳ 1",
+      "start": "2027-01-22",
+      "end": "2027-01-29",
+      "keywords": ["phúc khảo", "chấm lại bài thi", "khiếu nại điểm"],
+      "note": "Trong vòng 7 ngày kể từ ngày công bố điểm, lệ phí 50 nghìn đồng mỗi môn, kết quả trả sau 10 ngày làm việc."
+    },
+    {
+      "title": "Nghỉ Tết Nguyên đán 2027",
+      "start": "2027-02-01",
+      "end": "2027-02-19",
+      "keywords": ["nghỉ Tết", "Tết Nguyên đán", "Tết âm lịch", "nghỉ lễ"],
+      "note": "Phòng Đào tạo và Phòng Công tác Sinh viên tạm ngừng tiếp sinh viên trực tiếp nhưng vẫn nhận email.",
+      "office_closed": true
+    },
+    {
+      "title": "Bắt đầu học kỳ 2 năm học 2026-2027",
+      "start": "2027-02-22",
+      "end": "2027-02-22",
+      "keywords": ["khai giảng học kỳ", "bắt đầu học kỳ", "đi học lại", "ngày học đầu tiên"],
+      "note": "Các lớp học phần của học kỳ 2 bắt đầu học."
+    },
+    {
+      "title": "Thời gian rút bớt học phần học kỳ 2",
+      "start": "2027-02-22",
+      "end": "2027-03-21",
+      "keywords": ["rút học phần", "rút môn", "hủy môn", "bỏ môn"],
+      "note": "Trong 4 tuần đầu học kỳ, phải giữ tối thiểu 12 tín chỉ. Môn đã rút không được hoàn lại tiền."
+    },
+    {
+      "title": "Công bố danh sách học bổng khuyến khích học tập học kỳ 1",
+      "start": "2027-02-26",
+      "end": "2027-02-26",
+      "keywords": ["học bổng", "học bổng khuyến khích", "danh sách học bổng"],
+      "note": "Học bổng được xét tự động, sinh viên không cần nộp đơn."
+    },
+    {
+      "title": "Thêm hoặc đổi lớp học phần học kỳ 2",
+      "start": "2027-03-01",
+      "end": "2027-03-05",
+      "keywords": ["điều chỉnh đăng ký", "đổi lớp", "thêm môn", "thêm học phần"],
+      "note": "Năm ngày làm việc sau tuần học đầu tiên, chỉ khi lớp còn chỗ trống."
+    },
+    {
+      "title": "Hạn đóng học phí học kỳ 2",
+      "start": "2027-03-06",
+      "end": "2027-03-20",
+      "keywords": ["học phí", "đóng học phí", "nộp học phí", "tiền học"],
+      "note": "Trong vòng 15 ngày kể từ khi chốt danh sách đăng ký học phần ngày 5 tháng 3. Muốn gia hạn phải nộp đơn trực tuyến trước hạn ít nhất 3 ngày."
+    }
+  ],
+  "office_hours": [
+    {
+      "office": "Phòng Đào tạo",
+      "place": "tầng 1 nhà A",
+      "weekdays": [1, 2, 3, 4, 5],
+      "sessions": [["08:00", "11:30"], ["13:30", "17:00"]],
+      "keywords": ["phòng đào tạo", "giờ tiếp sinh viên", "tiếp sinh viên", "giờ hành chính"]
+    },
+    {
+      "office": "Phòng Công tác Sinh viên",
+      "place": "tầng 2 nhà A",
+      "weekdays": [1, 2, 3, 4, 5],
+      "sessions": [["08:00", "11:30"], ["13:30", "17:00"]],
+      "keywords": ["phòng công tác sinh viên", "công tác sinh viên", "phòng ctsv", "ctsv", "giờ tiếp sinh viên", "tiếp sinh viên", "giờ hành chính"]
+    }
+  ]
+}
