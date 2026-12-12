@@ -73,6 +73,13 @@ sequenceDiagram
 > Ví dụ đã điền đầy đủ (domain *Thư viện trường*) để tham khảo khi làm bài:
 > [`docs/examples/`](docs/examples/README.md)
 
+## Dự án triển khai — Trợ lý Học vụ Phoenix (Nhóm Phoenix · Lớp L3B)
+
+- **Domain:** **Trợ lý Quy chế Học vụ & Hỗ trợ Sinh viên Đại học** (`AGENT_NAME=Trợ lý Học vụ Phoenix`).
+- **Tài liệu tri thức (`knowledge/faq.md`):** 20 mục quy chế đào tạo và hỗ trợ sinh viên (đăng ký/rút học phần, tín chỉ, thang điểm và GPA, qua môn, học lại/cải thiện, cấm thi, nghỉ ốm có phép, hoãn thi, phúc khảo, cảnh báo học vụ, học bổng, học phí và gia hạn học phí, bảo lưu, thực tập tốt nghiệp, xét tốt nghiệp và chuẩn đầu ra ngoại ngữ, xin bảng điểm/giấy xác nhận sinh viên, chuyển ngành/song bằng, liên hệ Phòng Đào tạo và Phòng Công tác Sinh viên), tối ưu ngắn gọn 1–3 câu cho TTS tiếng Việt.
+- **Bộ đánh giá retrieval (`eval/questions.json`):** 20 câu hỏi gồm 15 câu trong phạm vi (văn nói, không dấu, diễn đạt khác heading) và 5 câu ngoài phạm vi (`"expect": null` — giá vàng, thời tiết, đặt phòng thư viện, điểm chuẩn tuyển sinh, phí gửi xe ký túc xá).
+- **Thông tin nhóm & phân công:** xem [`TEAM.md`](TEAM.md).
+
 ## 1. Cài đặt (≈ 5 phút)
 
 Yêu cầu Python 3.11–3.14, trình duyệt Chrome/Edge có micro, và **một OpenAI API key**.
