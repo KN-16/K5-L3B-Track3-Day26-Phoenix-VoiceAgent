@@ -15,6 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LLM_PROVIDERS = ("openai", "anthropic")
 STT_PROVIDERS = ("openai", "deepgram")
 TTS_PROVIDERS = ("openai", "cartesia")
+# Bài nâng cao A: cách tìm trong knowledge base. "keyword" chạy offline nên là mặc định (CI).
+KB_RETRIEVAL_MODES = ("keyword", "embedding", "hybrid")
+# Bài nâng cao D: USER_IDLE_TIMEOUT_SECS = 0 (tắt) hoặc nằm trong khoảng này.
+IDLE_TIMEOUT_RANGE = (5.0, 120.0)
 
 # Provider -> biến môi trường chứa API key.
 API_KEY_ENV = {
@@ -50,6 +54,12 @@ class AgentConfig:
     knowledge_path: Path = PROJECT_ROOT / "knowledge" / "faq.md"
     kb_top_k: int = 3
     kb_min_score: float = 0.2
+    # Bài nâng cao A: keyword | embedding | hybrid. Cache nằm trong logs/ (đã gitignore).
+    kb_retrieval_mode: str = "keyword"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_cache_path: Path = PROJECT_ROOT / "logs" / "embedding-cache.json"
+    # Bài nâng cao B: lịch học vụ cho tool thứ hai. None = tắt tool lịch và tool giờ hiện tại.
+    schedule_path: Path | None = PROJECT_ROOT / "knowledge" / "schedule.json"
 
     llm_provider: str = "openai"
     llm_model: str = ""
@@ -69,6 +79,8 @@ class AgentConfig:
     vad_stop_secs: float = 0.2
     vad_confidence: float = 0.7
     allow_interruptions: bool = True
+    # Bài nâng cao D: im lặng bao nhiêu giây thì bot hỏi lại (lần 2 thì chào và kết thúc). 0 = tắt.
+    user_idle_timeout_secs: float = 15.0
 
     api_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
 
@@ -98,11 +110,20 @@ class AgentConfig:
         _check_range(errors, "VAD_CONFIDENCE", self.vad_confidence, 0.0, 1.0)
         _check_range(errors, "KB_TOP_K", self.kb_top_k, 1, 20)
         _check_range(errors, "KB_MIN_SCORE", self.kb_min_score, 0.0, 1.0)
+        _check_choice(errors, "KB_RETRIEVAL_MODE", self.kb_retrieval_mode, KB_RETRIEVAL_MODES)
+        lo, hi = IDLE_TIMEOUT_RANGE
+        if self.user_idle_timeout_secs != 0 and not lo <= self.user_idle_timeout_secs <= hi:
+            errors.append(
+                f"USER_IDLE_TIMEOUT_SECS={self.user_idle_timeout_secs} phải là 0 (tắt) "
+                f"hoặc nằm trong [{lo}, {hi}]"
+            )
 
         if not self.agent_name.strip():
             errors.append("AGENT_NAME không được để trống")
         if not self.knowledge_path.is_file():
             errors.append(f"KNOWLEDGE_PATH không tồn tại: {self.knowledge_path}")
+        if self.schedule_path is not None and not self.schedule_path.is_file():
+            errors.append(f"SCHEDULE_PATH không tồn tại: {self.schedule_path}")
         if self.tts_provider == "cartesia" and not _looks_like_uuid(self.tts_voice):
             errors.append("TTS_VOICE với cartesia phải là voice id dạng UUID")
 
@@ -119,6 +140,10 @@ class AgentConfig:
         return {
             "agent": f"{self.agent_name} ({self.language})",
             "knowledge": str(self.knowledge_path),
+            "kb params": f"top_k={self.kb_top_k}, min_score={self.kb_min_score}",
+            "retrieval": self.kb_retrieval_mode
+            + ("" if self.kb_retrieval_mode == "keyword" else f" ({self.embedding_model})"),
+            "schedule": str(self.schedule_path) if self.schedule_path else "tắt",
             "llm": f"{self.llm_provider}:{self.model_for('llm') or 'default'}"
             + (f" @ {self.llm_base_url}" if self.llm_base_url else ""),
             "llm params": f"temperature={self.llm_temperature}, max_tokens={self.llm_max_tokens}",
@@ -127,6 +152,9 @@ class AgentConfig:
             f"voice={self.tts_voice} speed={self.tts_speed}",
             "vad": f"stop_secs={self.vad_stop_secs}, confidence={self.vad_confidence}",
             "interruptions": str(self.allow_interruptions),
+            "idle timeout": f"{self.user_idle_timeout_secs}s"
+            if self.user_idle_timeout_secs
+            else "tắt",
             **{
                 API_KEY_ENV[p]: mask_secret(self.api_key(p))
                 for p in sorted(self.required_providers())
@@ -159,6 +187,13 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         knowledge_path=knowledge,
         kb_top_k=_parse(errors, "KB_TOP_K", get("KB_TOP_K", "3"), int),
         kb_min_score=_parse(errors, "KB_MIN_SCORE", get("KB_MIN_SCORE", "0.2"), float),
+        kb_retrieval_mode=get("KB_RETRIEVAL_MODE", "keyword").lower() or "keyword",
+        embedding_model=get("EMBEDDING_MODEL") or "text-embedding-3-small",
+        embedding_cache_path=_project_path(
+            get("EMBEDDING_CACHE_PATH") or "logs/embedding-cache.json"
+        ),
+        # Biến có mặt nhưng để trống (SCHEDULE_PATH=) nghĩa là tắt tool lịch học vụ.
+        schedule_path=_optional_project_path(get("SCHEDULE_PATH", "knowledge/schedule.json")),
         llm_provider=get("LLM_PROVIDER", "openai").lower() or "openai",
         llm_model=get("LLM_MODEL"),
         llm_base_url=get("LLM_BASE_URL"),
@@ -174,6 +209,9 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         vad_stop_secs=_parse(errors, "VAD_STOP_SECS", get("VAD_STOP_SECS", "0.2"), float),
         vad_confidence=_parse(errors, "VAD_CONFIDENCE", get("VAD_CONFIDENCE", "0.7"), float),
         allow_interruptions=_parse_bool(errors, "ALLOW_INTERRUPTIONS", get("ALLOW_INTERRUPTIONS")),
+        user_idle_timeout_secs=_parse(
+            errors, "USER_IDLE_TIMEOUT_SECS", get("USER_IDLE_TIMEOUT_SECS", "15"), float
+        ),
         api_keys={p: get(name) for p, name in API_KEY_ENV.items()},
     )
     if errors:
@@ -191,6 +229,16 @@ def mask_secret(value: str) -> str:
 
 
 # ---------------------------------------------------------------------- private
+def _project_path(raw: str) -> Path:
+    """Đường dẫn tương đối tính từ gốc repo, giống KNOWLEDGE_PATH."""
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def _optional_project_path(raw: str) -> Path | None:
+    return _project_path(raw) if raw else None
+
+
 def _parse(errors: list[str], name: str, raw: str, cast: type):
     try:
         return cast(raw)

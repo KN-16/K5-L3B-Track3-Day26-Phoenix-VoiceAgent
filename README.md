@@ -79,6 +79,47 @@ sequenceDiagram
 - **Tài liệu tri thức (`knowledge/faq.md`):** 20 mục quy chế đào tạo và hỗ trợ sinh viên (đăng ký/rút học phần, tín chỉ, thang điểm và GPA, qua môn, học lại/cải thiện, cấm thi, nghỉ ốm có phép, hoãn thi, phúc khảo, cảnh báo học vụ, học bổng, học phí và gia hạn học phí, bảo lưu, thực tập tốt nghiệp, xét tốt nghiệp và chuẩn đầu ra ngoại ngữ, xin bảng điểm/giấy xác nhận sinh viên, chuyển ngành/song bằng, liên hệ Phòng Đào tạo và Phòng Công tác Sinh viên), tối ưu ngắn gọn 1–3 câu cho TTS tiếng Việt.
 - **Bộ đánh giá retrieval (`eval/questions.json`):** 20 câu hỏi gồm 15 câu trong phạm vi (văn nói, không dấu, diễn đạt khác heading) và 5 câu ngoài phạm vi (`"expect": null` — giá vàng, thời tiết, đặt phòng thư viện, điểm chuẩn tuyển sinh, phí gửi xe ký túc xá).
 - **Thông tin nhóm & phân công:** xem [`TEAM.md`](TEAM.md).
+- **Bài nâng cao A–D** (thiết kế và số đo trong [`ARCHITECTURE.md`](ARCHITECTURE.md)):
+
+| Bài | Bật / chỉnh trong `.env` | Làm gì |
+| --- | --- | --- |
+| A. Retrieval bằng embedding | `KB_RETRIEVAL_MODE=keyword\|embedding\|hybrid` (mặc định `keyword`), `EMBEDDING_MODEL`, `EMBEDDING_CACHE_PATH` | Tìm theo nghĩa bằng `text-embedding-3-small`, vector các mục được cache ra file; thiếu key thật hoặc lỗi mạng thì tự quay về `keyword` |
+| B. Tool thứ hai | `SCHEDULE_PATH=knowledge/schedule.json` (để trống thì tắt) | Tool `get_academic_schedule` (hạn đăng ký, lịch thi, công bố điểm… kèm số ngày còn lại) và `get_current_time` |
+| C. Đo latency tự động | Luôn bật | Mỗi lượt ghi một dòng `metrics` (người dùng ngừng nói → bot phát tiếng) vào transcript |
+| D. Xử lý im lặng | `USER_IDLE_TIMEOUT_SECS=15` (`0` = tắt, hoặc 5–120) | Im lặng lần 1: hỏi "Bạn còn câu hỏi nào không?"; lần 2: chào và kết thúc phiên |
+
+Lệnh bổ sung:
+
+```bash
+voice-agent latency logs/transcript-*.jsonl   # offline: mean, p50, p90 từng phiên (-v: từng lượt)
+voice-agent eval --mode hybrid                # so retrieval keyword | embedding | hybrid (cần key thật)
+voice-agent ask --mode embedding "khất nộp tiền trường được không"
+```
+
+### Cấu hình CP4
+
+Sau khi cài đặt và cấu hình OpenAI theo mục 1, chạy cấu hình **#2** trong PowerShell
+từ thư mục gốc. Các biến dưới đây áp dụng trong phiên terminal hiện tại và giữ
+nguyên file `.env`. [Bảng tuning](ARCHITECTURE.md#4-thí-nghiệm-tuning) so sánh cả 5 cấu hình.
+
+```powershell
+$env:STT_MODEL = "gpt-4o-mini-transcribe"
+$env:LLM_MODEL = "gpt-4.1-mini"
+$env:LLM_TEMPERATURE = "0.2"
+$env:LLM_MAX_TOKENS = "150"
+$env:KB_TOP_K = "2"
+$env:KB_MIN_SCORE = "0.2"
+$env:KB_RETRIEVAL_MODE = "keyword"
+$env:VAD_STOP_SECS = "0.8"
+$env:VAD_CONFIDENCE = "0.7"
+$env:ALLOW_INTERRUPTIONS = "true"
+$env:TTS_MODEL = "gpt-realtime-2.1-mini"
+$env:TTS_VOICE = "marin"
+$env:TTS_SPEED = "1.0"
+$env:USER_IDLE_TIMEOUT_SECS = "15"
+$env:SCHEDULE_PATH = "knowledge/schedule.json"
+.\.venv\Scripts\voice-agent.exe run
+```
 
 ## 1. Cài đặt (≈ 5 phút)
 

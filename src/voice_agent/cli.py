@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import re
 import subprocess
 import sys
 
-from .config import PROJECT_ROOT, ConfigError, load_config
+from .config import KB_RETRIEVAL_MODES, PROJECT_ROOT, AgentConfig, ConfigError, load_config
 from .evaluation import accuracy, load_cases, run_eval
-from .knowledge import KnowledgeBase
+from .knowledge import KnowledgeBase, load_knowledge_base
+from .schedule import AcademicSchedule
 from .tools import search_knowledge
 
 EVAL_PATH = PROJECT_ROOT / "eval" / "questions.json"
@@ -36,10 +38,15 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"  {key:<18} {value}")
         cfg.validate()
         kb = KnowledgeBase.from_file(cfg.knowledge_path)
+        schedule = AcademicSchedule.from_file(cfg.schedule_path) if cfg.schedule_path else None
     except (ConfigError, ValueError) as exc:
         print(f"\n✗ {exc}")
         return 1
     print(f"\n✓ Cấu hình hợp lệ. Knowledge base: {len(kb)} mục.")
+    if schedule is not None:
+        print(f"✓ Lịch học vụ: {len(schedule)} mốc ({schedule.first_day} → {schedule.last_day}).")
+        if schedule.offices:
+            print(f"✓ Giờ tiếp sinh viên: {', '.join(o.office for o in schedule.offices)}.")
     if args.online:
         failed = 0
         for provider in sorted(cfg.required_providers()):
@@ -91,9 +98,22 @@ def ping_provider(cfg, provider: str) -> tuple[bool, str]:
     return False, f"HTTP {status}"
 
 
+def _with_mode(cfg: AgentConfig, mode: str | None) -> AgentConfig:
+    """``--mode`` trên dòng lệnh ghi đè KB_RETRIEVAL_MODE trong .env."""
+    return dataclasses.replace(cfg, kb_retrieval_mode=mode) if mode else cfg
+
+
+def _print_mode(cfg: AgentConfig, kb: KnowledgeBase) -> None:
+    if cfg.kb_retrieval_mode == "keyword":
+        return  # giữ nguyên output mặc định (CI) như trước
+    note = "" if kb.mode == cfg.kb_retrieval_mode else " (không gọi được embedding → keyword)"
+    print(f"\nRetrieval mode: {kb.mode} [{cfg.embedding_model}]{note}")
+
+
 def cmd_ask(args: argparse.Namespace) -> int:
-    cfg = load_config()
-    kb = KnowledgeBase.from_file(cfg.knowledge_path)
+    cfg = _with_mode(load_config(), args.mode)
+    kb = load_knowledge_base(cfg)
+    _print_mode(cfg, kb)
     result = search_knowledge(kb, cfg, " ".join(args.question))
     if not result["found"]:
         print("found=false → agent sẽ trả lời: chưa có thông tin trong tài liệu.")
@@ -104,14 +124,15 @@ def cmd_ask(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
-    cfg = load_config()
-    kb = KnowledgeBase.from_file(cfg.knowledge_path)
+    cfg = _with_mode(load_config(), args.mode)
+    kb = load_knowledge_base(cfg)
     results = run_eval(kb, cfg, load_cases(args.path))
     for r in results:
         mark = "✓" if r.passed else "✗"
         print(f"{mark} [{r.score:.2f}] {r.case.question!r}\n    expect={r.case.expect!r}")
         if not r.passed:
             print(f"    got   ={r.got!r}")
+    _print_mode(cfg, kb)
     acc = accuracy(results)
     print(f"\nRetrieval accuracy: {acc:.0%} ({sum(r.passed for r in results)}/{len(results)})")
     return 0 if acc >= MIN_EVAL_ACCURACY else 1
@@ -127,6 +148,41 @@ def cmd_run(args: argparse.Namespace) -> int:
     cmd = [sys.executable, "-m", "voice_agent.bot", "--host", args.host, "--port", str(args.port)]
     print(f"→ Mở trình duyệt: http://localhost:{args.port}/client  (Ctrl+C để dừng)")
     return subprocess.call(cmd, env=os.environ.copy())
+
+
+def cmd_latency(args: argparse.Namespace) -> int:
+    """Bài nâng cao C: thống kê latency mà LatencyObserver đã ghi trong transcript."""
+    # Import muộn: latency.py import Pipecat (~1s), các lệnh khác không cần.
+    from .latency import compute_latency_stats, expand_paths, format_stats, read_latency_records
+
+    all_values: list[float] = []
+    files_with_data = 0
+    for path in expand_paths(args.files):
+        if not path.is_file():
+            print(f"✗ Không tìm thấy file: {path}")
+            continue
+        records = read_latency_records(path)
+        if not records:
+            print(f"- {path.name}: không có dòng latency (transcript ghi trước khi có observer?)")
+            continue
+        values = [float(r["latency_s"]) for r in records]
+        files_with_data += 1
+        all_values.extend(values)
+        print(format_stats(path.name, compute_latency_stats(values)))
+        processing = [float(r["turn_to_bot_s"]) for r in records if "turn_to_bot_s" in r]
+        if processing:
+            part = compute_latency_stats(processing)
+            print(f"    hết lượt→bot: mean={part.mean:.2f}s p90={part.p90:.2f}s")
+        if args.verbose:
+            for r in records:
+                extra = f" | hết lượt→bot {r['turn_to_bot_s']:.2f}s" if "turn_to_bot_s" in r else ""
+                print(f"    lượt {r.get('turn', '?')}: {r['latency_s']:.2f}s{extra}")
+    if not all_values:
+        print("Không có số liệu latency nào.")
+        return 1
+    if files_with_data > 1:
+        print(format_stats("TỔNG", compute_latency_stats(all_values)))
+    return 0
 
 
 def has_video_link(text: str) -> bool:
@@ -206,13 +262,22 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--online", action="store_true", help="Gọi thử API để xác nhận key")
     check.set_defaults(func=cmd_check)
 
-    ask = sub.add_parser("ask", help="Thử tool search_knowledge bằng text (offline)")
+    mode_help = "keyword (mặc định, offline) | embedding | hybrid; ghi đè KB_RETRIEVAL_MODE"
+
+    ask = sub.add_parser("ask", help="Thử search_knowledge bằng text (keyword chạy offline)")
     ask.add_argument("question", nargs="+")
+    ask.add_argument("--mode", choices=KB_RETRIEVAL_MODES, help=mode_help)
     ask.set_defaults(func=cmd_ask)
 
-    ev = sub.add_parser("eval", help="Đo retrieval accuracy trên eval/questions.json (offline)")
+    ev = sub.add_parser("eval", help="Đo retrieval accuracy (keyword chạy offline)")
     ev.add_argument("--path", default=EVAL_PATH)
+    ev.add_argument("--mode", choices=KB_RETRIEVAL_MODES, help=mode_help)
     ev.set_defaults(func=cmd_eval)
+
+    lat = sub.add_parser("latency", help="Latency từng lượt từ transcript: mean, p50, p90")
+    lat.add_argument("files", nargs="+", help="vd: logs/transcript-*.jsonl")
+    lat.add_argument("-v", "--verbose", action="store_true", help="In thêm latency từng lượt")
+    lat.set_defaults(func=cmd_latency)
 
     run = sub.add_parser("run", help="Chạy voice agent, mở http://localhost:7860/client")
     run.add_argument("--host", default="localhost")

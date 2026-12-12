@@ -6,16 +6,22 @@
 
 Chạy:  voice-agent run      (hoặc: python -m voice_agent.bot)
 Mở:    http://localhost:7860/client
+
+Bài nâng cao: A) KB_RETRIEVAL_MODE keyword/embedding/hybrid, B) tool get_academic_schedule +
+get_current_time, C) LatencyObserver ghi latency từng lượt vào transcript, D) im lặng quá
+USER_IDLE_TIMEOUT_SECS thì hỏi lại, lần hai thì chào và kết thúc.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 
 from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import EndFrame, Frame, LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -30,31 +36,98 @@ from pipecat.turns.user_mute.always_user_mute_strategy import AlwaysUserMuteStra
 from pipecat.workers.runner import WorkerRunner
 
 from .config import AgentConfig, load_config
-from .knowledge import KnowledgeBase
-from .prompts import build_system_prompt
+from .knowledge import load_knowledge_base
+from .latency import LatencyObserver
+from .prompts import IDLE_GOODBYE, IDLE_PROMPT, build_system_prompt
+from .schedule import AcademicSchedule
 from .services import build_llm, build_stt, build_tts, build_vad
-from .tools import SEARCH_KNOWLEDGE, knowledge_tool_schema, make_knowledge_handler
+from .tools import (
+    GET_ACADEMIC_SCHEDULE,
+    GET_CURRENT_TIME,
+    SEARCH_KNOWLEDGE,
+    current_time_tool_schema,
+    knowledge_tool_schema,
+    make_current_time_handler,
+    make_knowledge_handler,
+    make_schedule_handler,
+    schedule_tool_schema,
+)
 from .transcript import TranscriptLogger
+
+
+class UserIdleHandler:
+    """Bài nâng cao D: im lặng lần 1 thì hỏi lại, lần 2 thì chào tạm biệt rồi kết thúc phiên.
+
+    Pipecat chỉ bấm giờ im lặng sau khi bot nói xong và bấm lại mỗi lần bot nói tiếp, nên ở đây
+    chỉ cần đếm số lần im lặng liên tiếp; người dùng nói lại thì ``reset()`` về 0.
+    """
+
+    def __init__(
+        self,
+        cfg: AgentConfig,
+        transcript: TranscriptLogger,
+        queue_frames: Callable[[Sequence[Frame]], Awaitable[None]],
+    ):
+        self._prompt = IDLE_PROMPT.get(cfg.language, IDLE_PROMPT["en"])
+        self._goodbye = IDLE_GOODBYE.get(cfg.language, IDLE_GOODBYE["en"])
+        self._timeout = cfg.user_idle_timeout_secs
+        self._transcript = transcript
+        self._queue_frames = queue_frames
+        self.count = 0
+        self.ended = False
+
+    def reset(self) -> None:
+        self.count = 0
+
+    async def on_idle(self) -> None:
+        if self.ended:
+            return
+        self.count += 1
+        action = "prompt" if self.count == 1 else "end"
+        self._transcript.write(
+            "event", "user_idle", count=self.count, action=action, timeout_s=self._timeout
+        )
+        # TTSSpeakFrame tự thêm câu nói vào context và transcript (on_assistant_turn_stopped).
+        if action == "prompt":
+            await self._queue_frames([TTSSpeakFrame(self._prompt)])
+            return
+        self.ended = True
+        # EndFrame đi sau câu chào trong pipeline nên bot nói hết câu rồi mới kết thúc phiên.
+        await self._queue_frames([TTSSpeakFrame(self._goodbye), EndFrame()])
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: AgentConfig):
     session_id = uuid.uuid4().hex[:8]
     transcript = TranscriptLogger(session_id)
-    kb = KnowledgeBase.from_file(cfg.knowledge_path)
+    # Chế độ embedding gọi API khi tạo KB: chạy trong thread để không chặn event loop.
+    kb = await asyncio.to_thread(load_knowledge_base, cfg)
+    schedule = AcademicSchedule.from_file(cfg.schedule_path) if cfg.schedule_path else None
     logger.info("Session {} | KB {} mục | {}", session_id, len(kb), cfg.summary())
+    logger.info(
+        "Retrieval đang dùng: {} | lịch học vụ: {}",
+        kb.mode,
+        f"{len(schedule)} mốc" if schedule else "tắt",
+    )
 
     stt = build_stt(cfg)
     llm = build_llm(cfg, build_system_prompt(cfg))
     tts = build_tts(cfg)
-    llm.register_function(SEARCH_KNOWLEDGE, make_knowledge_handler(kb, cfg))
+    llm.register_function(SEARCH_KNOWLEDGE, make_knowledge_handler(kb, cfg, transcript))
+    tools = [knowledge_tool_schema()]
+    if schedule is not None:
+        llm.register_function(GET_ACADEMIC_SCHEDULE, make_schedule_handler(schedule, transcript))
+        llm.register_function(GET_CURRENT_TIME, make_current_time_handler(schedule, transcript))
+        tools += [schedule_tool_schema(), current_time_tool_schema()]
 
-    context = LLMContext(tools=ToolsSchema(standard_tools=[knowledge_tool_schema()]))
+    context = LLMContext(tools=ToolsSchema(standard_tools=tools))
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=build_vad(cfg),
             # Không cho chen ngang: tắt mic phía agent trong lúc bot đang nói.
             user_mute_strategies=[] if cfg.allow_interruptions else [AlwaysUserMuteStrategy()],
+            # Bài nâng cao D: im lặng quá N giây thì phát sự kiện on_user_turn_idle (0 = tắt).
+            user_idle_timeout=cfg.user_idle_timeout_secs,
         ),
     )
 
@@ -74,9 +147,20 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         pipeline,
         # enable_metrics: log TTFB/processing time của STT, LLM, TTS -> dùng cho bảng latency.
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
+        # Bài nâng cao C: đo latency từng lượt (ngừng nói → bot phát tiếng), ghi vào transcript.
+        observers=[LatencyObserver(transcript)],
     )
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
     await runner.add_workers(worker)
+    idle = UserIdleHandler(cfg, transcript, worker.queue_frames)
+
+    @user_aggregator.event_handler("on_user_turn_started")
+    async def on_user_turn_started(aggregator, strategy):
+        idle.reset()
+
+    @user_aggregator.event_handler("on_user_turn_idle")
+    async def on_user_turn_idle(aggregator):
+        await idle.on_idle()
 
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message):
@@ -91,7 +175,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         if cfg.greeting:
             context.add_message({"role": "assistant", "content": cfg.greeting})
             transcript.write("assistant", cfg.greeting, greeting=True)
-            await worker.queue_frames([TTSSpeakFrame(cfg.greeting)])
+            # Câu chào đã có trong context và transcript ở trên: append_to_context=False để
+            # aggregator không ghi thêm lần nữa (trước đây transcript bị lặp câu chào).
+            await worker.queue_frames([TTSSpeakFrame(cfg.greeting, append_to_context=False)])
         else:
             context.add_message(
                 {"role": "developer", "content": "Hãy chào và giới thiệu bản thân trong một câu."}
@@ -108,6 +194,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         await runner.cancel()
 
     await runner.run()
+    logger.info("Session {} kết thúc — transcript: {}", session_id, transcript.path)
 
 
 async def bot(runner_args: RunnerArguments):

@@ -26,9 +26,25 @@ mình, rồi tự viết.
 
 ## LeNguyenAnhNhan-2A202603838
 
-- Phần việc đã làm: *(Đang thực hiện ở Giai đoạn 2 — nhánh `feat/nhan-bonus-abcd-cp4-tuning`)*
-- Commit / file chính: *(Cập nhật khi hoàn tất Giai đoạn 2)*
-- Điều học được: *(Cập nhật khi hoàn tất Giai đoạn 2)*
+- Phần việc đã làm: Làm 4 bài nâng cao. **C** — `LatencyObserver` đo từ lúc người dùng ngừng nói
+  đến lúc bot phát tiếng đầu tiên, ghi từng lượt vào transcript, lệnh `voice-agent latency` in
+  mean/p50/p90. **D** — `USER_IDLE_TIMEOUT_SECS`: im lặng lần 1 bot hỏi "Bạn còn câu hỏi nào
+  không?", lần 2 chào rồi tự kết thúc phiên. **B** — tool thứ hai `get_academic_schedule` (cùng
+  `get_current_time`) đọc `knowledge/schedule.json`: 13 mốc học vụ và giờ tiếp sinh viên của hai
+  phòng; mọi phép tính ngày (thứ, năm, còn mấy ngày, phòng đang mở hay nghỉ) làm bằng Python, LLM chỉ
+  đọc lại. **A** — retrieval `embedding` / `hybrid` có cache vector và tự quay về keyword khi lỗi;
+  bộ 12 câu đồng nghĩa tăng từ 25% với keyword lên 75% với hybrid, bộ 20 câu chính vẫn đạt 100%.
+  Đo CP4 qua WebRTC với giọng hỏi tổng hợp `sage`, 5 cấu hình và 70 lượt. Chọn #2 với 14/14 lượt
+  đúng trọng tâm, 10/14 đủ mọi ý và độ trễ trung bình 5,37 giây ở client.
+  Viết `ARCHITECTURE.md` mục 1–4 và phần bài nâng cao trong `README.md`.
+- Commit / file chính: Nhánh `feat/nhan-bonus-abcd-cp4-tuning` — `src/voice_agent/latency.py`,
+  `schedule.py`, `tools.py`, `knowledge.py`, `bot.py`, `config.py`, `cli.py`, `prompts.py`;
+  `knowledge/schedule.json`; `tests/test_latency.py`, `test_idle_timeout.py`, `test_extra_tool.py`,
+  `test_embedding_retrieval.py`; `.env.example`, `ARCHITECTURE.md`, `README.md`.
+- Điều học được: Khi đối chiếu hai đầu WebRTC, mình thấy ở #2 bot bắt đầu nói sau trung bình
+  5,11 giây, còn client nhận tiếng sau 5,37 giây. Mình cũng học được cách kiểm tra câu mà LLM
+  gửi vào tool. Chỉ cần đổi “xin khất nộp học phí” thành “chính sách khất nộp học phí”, điểm
+  của mục gia hạn giảm từ 0,3427 xuống 0,1998 và bị loại ở ngưỡng 0,2.
 
 ## LeNguyenAnhKhoi-2A202603755
 
