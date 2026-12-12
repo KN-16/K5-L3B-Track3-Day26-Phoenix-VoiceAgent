@@ -48,6 +48,24 @@ mình, rồi tự viết.
 
 ## LeNguyenAnhKhoi-2A202603755
 
-- Phần việc đã làm: *(Đang thực hiện ở Giai đoạn 3 — nhánh `feat/khoi-bonus-e-cp5-submission`)*
-- Commit / file chính: *(Cập nhật khi hoàn tất Giai đoạn 3)*
-- Điều học được: *(Cập nhật khi hoàn tất Giai đoạn 3)*
+- Phần việc đã làm: Kiểm tra đầu vào sau khi Nhân merge (191 test đạt, eval 20/20, key hợp lệ).
+  Làm bài nâng cao **E**: thêm `PIPELINE_MODE=realtime` dùng OpenAI Realtime `gpt-realtime-2.1-mini`.
+  Chế độ này vẫn chốt lượt bằng Silero VAD và smart-turn cục bộ, giữ đủ 3 tool, `LatencyObserver` và
+  xử lý im lặng; câu chào và câu nhắc do model realtime tự nói. So sánh với cascade #2 trên cùng 7 câu
+  CP4: âm thanh đầu đến sớm hơn 1,67 s nhưng câu trả lời thật chỉ sớm hơn 0,17 s, chi phí ước tính
+  gấp 1,8 lần. Vì vậy nhóm giữ cascade làm cấu hình chốt. Ghi lỗi provider vào transcript (đã che key)
+  và kiểm chứng lỗi 401, 429. Khi tài khoản OpenAI hết credit, thêm provider `openrouter` (cùng LLM,
+  STT; TTS chọn bằng phép đo) rồi chạy CP5 tự động 26 lượt bằng giọng hỏi tổng hợp, có ghi lại tiếng
+  bot để STT nghe lại. Viết mục 5–6 của `ARCHITECTURE.md`, phần bài E, `docs/EVALUATION.md`,
+  `report/README.md`.
+- Commit / file chính: Nhánh `feat/khoi-bonus-e-cp5-submission`: `src/voice_agent/services.py`
+  (`build_realtime_llm`, `build_voice_services`, nhánh `openrouter`), `openrouter.py`, `bot.py`,
+  `config.py`, `prompts.py`, `cli.py`; `tests/test_realtime_pipeline.py`, `tests/test_openrouter.py`;
+  `.env.example`, `ARCHITECTURE.md`, `docs/EVALUATION.md`, `report/README.md`, `README.md`.
+- Điều học được: Với model realtime, phải đo hai mốc. Ở lần chạy đầu, bot phát tiếng sau 2,36 s,
+  nhưng 6/7 lượt đó là câu đệm "để mình tra tài liệu", câu trả lời thật đến sau 5,93 s, chậm hơn
+  cascade. Thêm quy tắc bằng tiếng Việt không có tác dụng. Chỉ dẫn bằng tiếng Anh giảm câu đệm còn
+  4/14 lượt. Mình cũng thấy `voice-agent check --online` vẫn báo key hợp lệ dù tài khoản đã hết
+  credit, vì nó chỉ gọi `/models`. Ở CP5, transcript đúng chưa chắc người dùng nghe đúng: dùng
+  `gpt-audio-mini` làm TTS thì nhiều câu bị đọc kèm câu bịa không có trong transcript. Chỉ cho STT
+  nghe lại tiếng bot mới thấy lỗi này.

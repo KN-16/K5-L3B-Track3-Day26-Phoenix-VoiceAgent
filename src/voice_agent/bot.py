@@ -10,6 +10,10 @@ Mở:    http://localhost:7860/client
 Bài nâng cao: A) KB_RETRIEVAL_MODE keyword/embedding/hybrid, B) tool get_academic_schedule +
 get_current_time, C) LatencyObserver ghi latency từng lượt vào transcript, D) im lặng quá
 USER_IDLE_TIMEOUT_SECS thì hỏi lại, lần hai thì chào và kết thúc.
+
+E) PIPELINE_MODE=realtime: một model OpenAI Realtime thay STT + LLM + TTS::
+
+    Mic ─► transport.input ─► user aggregator (VAD) ─► OpenAI Realtime (+3 tool) ─► transport.output
 """
 
 from __future__ import annotations
@@ -21,7 +25,13 @@ from collections.abc import Awaitable, Callable, Sequence
 
 from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import EndFrame, Frame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    EndFrame,
+    Frame,
+    LLMMessagesAppendFrame,
+    LLMRunFrame,
+    TTSSpeakFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -35,12 +45,12 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.turns.user_mute.always_user_mute_strategy import AlwaysUserMuteStrategy
 from pipecat.workers.runner import WorkerRunner
 
-from .config import AgentConfig, load_config
+from .config import AgentConfig, load_config, redact_secrets
 from .knowledge import load_knowledge_base
 from .latency import LatencyObserver
-from .prompts import IDLE_GOODBYE, IDLE_PROMPT, build_system_prompt
+from .prompts import IDLE_GOODBYE, IDLE_PROMPT, SAY_VERBATIM, build_system_prompt
 from .schedule import AcademicSchedule
-from .services import build_llm, build_stt, build_tts, build_vad
+from .services import build_vad, build_voice_services
 from .tools import (
     GET_ACADEMIC_SCHEDULE,
     GET_CURRENT_TIME,
@@ -60,6 +70,10 @@ class UserIdleHandler:
 
     Pipecat chỉ bấm giờ im lặng sau khi bot nói xong và bấm lại mỗi lần bot nói tiếp, nên ở đây
     chỉ cần đếm số lần im lặng liên tiếp; người dùng nói lại thì ``reset()`` về 0.
+
+    Bài nâng cao E: chế độ realtime không có TTS riêng, nên câu nhắc và câu chào được gửi thành
+    chỉ dẫn cho model realtime đọc; EndFrame chỉ gửi sau khi bot nói xong câu chào
+    (``on_assistant_turn_stopped``), vì model trả lời bất đồng bộ.
     """
 
     def __init__(
@@ -73,6 +87,8 @@ class UserIdleHandler:
         self._timeout = cfg.user_idle_timeout_secs
         self._transcript = transcript
         self._queue_frames = queue_frames
+        self._realtime = cfg.pipeline_mode == "realtime"
+        self._end_after_reply = False
         self.count = 0
         self.ended = False
 
@@ -89,11 +105,27 @@ class UserIdleHandler:
         )
         # TTSSpeakFrame tự thêm câu nói vào context và transcript (on_assistant_turn_stopped).
         if action == "prompt":
-            await self._queue_frames([TTSSpeakFrame(self._prompt)])
+            await self._queue_frames([self._say(self._prompt)])
             return
         self.ended = True
+        if self._realtime:
+            self._end_after_reply = True
+            await self._queue_frames([self._say(self._goodbye)])
+            return
         # EndFrame đi sau câu chào trong pipeline nên bot nói hết câu rồi mới kết thúc phiên.
         await self._queue_frames([TTSSpeakFrame(self._goodbye), EndFrame()])
+
+    async def on_assistant_turn_stopped(self) -> None:
+        """Realtime: bot vừa nói xong câu chào tạm biệt thì mới kết thúc phiên."""
+        if self._end_after_reply:
+            self._end_after_reply = False
+            await self._queue_frames([EndFrame()])
+
+    def _say(self, text: str) -> Frame:
+        if not self._realtime:
+            return TTSSpeakFrame(text)
+        instruction = {"role": "developer", "content": SAY_VERBATIM.format(text=text)}
+        return LLMMessagesAppendFrame(messages=[instruction], run_llm=True)
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: AgentConfig):
@@ -109,9 +141,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         f"{len(schedule)} mốc" if schedule else "tắt",
     )
 
-    stt = build_stt(cfg)
-    llm = build_llm(cfg, build_system_prompt(cfg))
-    tts = build_tts(cfg)
+    # Bài nâng cao E: realtime thì stt = tts = None, model realtime tự nghe và tự nói.
+    realtime = cfg.pipeline_mode == "realtime"
+    stt, llm, tts = build_voice_services(cfg, build_system_prompt(cfg))
     llm.register_function(SEARCH_KNOWLEDGE, make_knowledge_handler(kb, cfg, transcript))
     tools = [knowledge_tool_schema()]
     if schedule is not None:
@@ -131,17 +163,16 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         ),
     )
 
-    pipeline = Pipeline(
-        [
-            transport.input(),
-            stt,
-            user_aggregator,
-            llm,
-            tts,
-            transport.output(),
-            assistant_aggregator,
-        ]
-    )
+    stages = [
+        transport.input(),
+        stt,
+        user_aggregator,
+        llm,
+        tts,
+        transport.output(),
+        assistant_aggregator,
+    ]
+    pipeline = Pipeline([stage for stage in stages if stage is not None])
 
     worker = PipelineWorker(
         pipeline,
@@ -166,13 +197,33 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
     async def on_user_turn_stopped(aggregator, strategy, message):
         transcript.write("user", message.content)
 
+    if realtime:
+        # Realtime: lúc hết lượt message.content còn là None; câu người dùng (bản chép phụ của
+        # OpenAI) chỉ được chốt khi bot bắt đầu trả lời.
+        @user_aggregator.event_handler("on_user_turn_message_added")
+        async def on_user_turn_message_added(aggregator, message):
+            transcript.write("user", message.content)
+
+    greeting_pending = realtime and bool(cfg.greeting)
+
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(aggregator, message):
-        transcript.write("assistant", message.content, interrupted=message.interrupted)
+        nonlocal greeting_pending
+        extra = {"greeting": True} if greeting_pending and message.content else {}
+        if extra:
+            greeting_pending = False
+        transcript.write("assistant", message.content, interrupted=message.interrupted, **extra)
+        await idle.on_assistant_turn_stopped()
 
     @worker.rtvi.event_handler("on_client_ready")
     async def on_client_ready(rtvi):
-        if cfg.greeting:
+        if cfg.greeting and realtime:
+            # Không có TTS riêng: nhờ model realtime đọc câu chào (transcript ghi khi nói xong).
+            context.add_message(
+                {"role": "developer", "content": SAY_VERBATIM.format(text=cfg.greeting)}
+            )
+            await worker.queue_frames([LLMRunFrame()])
+        elif cfg.greeting:
             context.add_message({"role": "assistant", "content": cfg.greeting})
             transcript.write("assistant", cfg.greeting, greeting=True)
             # Câu chào đã có trong context và transcript ở trên: append_to_context=False để
@@ -183,6 +234,14 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
                 {"role": "developer", "content": "Hãy chào và giới thiệu bản thân trong một câu."}
             )
             await worker.queue_frames([LLMRunFrame()])
+
+    @worker.event_handler("on_pipeline_error")
+    async def on_pipeline_error(worker, frame):
+        # Failure policy: lỗi provider (401, 429, timeout) ghi vào transcript, đã che key.
+        source = frame.processor.name if frame.processor else "pipeline"
+        transcript.write(
+            "event", "provider_error", source=source, error=redact_secrets(str(frame.error))[:300]
+        )
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):

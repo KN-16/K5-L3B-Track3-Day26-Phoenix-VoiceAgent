@@ -6,19 +6,25 @@ Module này thuần Python, không import Pipecat, để test nhanh và không c
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-LLM_PROVIDERS = ("openai", "anthropic")
-STT_PROVIDERS = ("openai", "deepgram")
-TTS_PROVIDERS = ("openai", "cartesia")
+LLM_PROVIDERS = ("openai", "anthropic", "openrouter")
+STT_PROVIDERS = ("openai", "deepgram", "openrouter")
+TTS_PROVIDERS = ("openai", "cartesia", "openrouter")
+# OpenRouter: một key gọi các model OpenAI qua API tương thích OpenAI (tên model thêm "openai/").
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # Bài nâng cao A: cách tìm trong knowledge base. "keyword" chạy offline nên là mặc định (CI).
 KB_RETRIEVAL_MODES = ("keyword", "embedding", "hybrid")
 # Bài nâng cao D: USER_IDLE_TIMEOUT_SECS = 0 (tắt) hoặc nằm trong khoảng này.
 IDLE_TIMEOUT_RANGE = (5.0, 120.0)
+# Bài nâng cao E: cascade (STT → LLM → TTS, mặc định) | realtime (một model speech-to-speech).
+PIPELINE_MODES = ("cascade", "realtime")
+DEFAULT_REALTIME_MODEL = "gpt-realtime-2.1-mini"
 
 # Provider -> biến môi trường chứa API key.
 API_KEY_ENV = {
@@ -26,6 +32,7 @@ API_KEY_ENV = {
     "anthropic": "ANTHROPIC_API_KEY",
     "deepgram": "DEEPGRAM_API_KEY",
     "cartesia": "CARTESIA_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
 }
 
 DEFAULT_MODELS = {
@@ -35,9 +42,17 @@ DEFAULT_MODELS = {
     ("stt", "deepgram"): "nova-3",
     ("tts", "openai"): "gpt-realtime-2.1-mini",
     ("tts", "cartesia"): "",  # để Pipecat chọn mặc định
+    ("llm", "openrouter"): "gpt-4.1-mini",
+    ("stt", "openrouter"): "gpt-4o-mini-transcribe",
+    ("tts", "openrouter"): "google/gemini-3.8-flash-lite-tts",  # giọng vd TTS_VOICE=Kore
 }
 
 PLACEHOLDER_KEYS = {"", "sk-replace_me", "replace_me"}
+
+
+def openrouter_model(name: str) -> str:
+    """Tên model trên OpenRouter: giữ nguyên nếu đã có tiền tố, không thì thêm openai/."""
+    return name if "/" in name else f"openai/{name}"
 
 
 class ConfigError(ValueError):
@@ -82,6 +97,11 @@ class AgentConfig:
     # Bài nâng cao D: im lặng bao nhiêu giây thì bot hỏi lại (lần 2 thì chào và kết thúc). 0 = tắt.
     user_idle_timeout_secs: float = 15.0
 
+    # Bài nâng cao E: realtime thay STT + LLM + TTS bằng OpenAI Realtime; VAD, tool, transcript
+    # và latency vẫn dùng chung với cascade để so sánh công bằng.
+    pipeline_mode: str = "cascade"
+    realtime_model: str = DEFAULT_REALTIME_MODEL
+
     api_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------------ helpers
@@ -92,6 +112,9 @@ class AgentConfig:
         return explicit or DEFAULT_MODELS.get((kind, provider), "")
 
     def required_providers(self) -> set[str]:
+        if self.pipeline_mode == "realtime":
+            # Model realtime nghe, nghĩ và nói trong một kết nối OpenAI: chỉ cần OPENAI_API_KEY.
+            return {"openai"}
         return {self.llm_provider, self.stt_provider, self.tts_provider}
 
     def api_key(self, provider: str) -> str:
@@ -117,6 +140,9 @@ class AgentConfig:
                 f"USER_IDLE_TIMEOUT_SECS={self.user_idle_timeout_secs} phải là 0 (tắt) "
                 f"hoặc nằm trong [{lo}, {hi}]"
             )
+        _check_choice(errors, "PIPELINE_MODE", self.pipeline_mode, PIPELINE_MODES)
+        if self.pipeline_mode == "realtime" and not self.realtime_model.strip():
+            errors.append("REALTIME_MODEL không được để trống khi PIPELINE_MODE=realtime")
 
         if not self.agent_name.strip():
             errors.append("AGENT_NAME không được để trống")
@@ -139,6 +165,8 @@ class AgentConfig:
         """Bảng tóm tắt để in ra màn hình — key đã được che."""
         return {
             "agent": f"{self.agent_name} ({self.language})",
+            "pipeline": self.pipeline_mode
+            + (f" (openai:{self.realtime_model})" if self.pipeline_mode == "realtime" else ""),
             "knowledge": str(self.knowledge_path),
             "kb params": f"top_k={self.kb_top_k}, min_score={self.kb_min_score}",
             "retrieval": self.kb_retrieval_mode
@@ -212,6 +240,8 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         user_idle_timeout_secs=_parse(
             errors, "USER_IDLE_TIMEOUT_SECS", get("USER_IDLE_TIMEOUT_SECS", "15"), float
         ),
+        pipeline_mode=get("PIPELINE_MODE", "cascade").lower() or "cascade",
+        realtime_model=get("REALTIME_MODEL") or DEFAULT_REALTIME_MODEL,
         api_keys={p: get(name) for p, name in API_KEY_ENV.items()},
     )
     if errors:
@@ -226,6 +256,14 @@ def mask_secret(value: str) -> str:
     if len(value) <= 8:
         return "****"
     return f"{value[:4]}…{value[-4:]}"
+
+
+_KEY_IN_TEXT = re.compile(r"\b(sk|dg|ck)-[A-Za-z0-9_*\-]{3,}")
+
+
+def redact_secrets(text: str) -> str:
+    """Che mọi chuỗi giống API key trong thông báo lỗi (vd lỗi 401 của OpenAI có kèm key đã che)."""
+    return _KEY_IN_TEXT.sub(lambda m: f"{m.group(1)}-***", text)
 
 
 # ---------------------------------------------------------------------- private

@@ -9,7 +9,14 @@ import re
 import subprocess
 import sys
 
-from .config import KB_RETRIEVAL_MODES, PROJECT_ROOT, AgentConfig, ConfigError, load_config
+from .config import (
+    KB_RETRIEVAL_MODES,
+    OPENROUTER_BASE_URL,
+    PROJECT_ROOT,
+    AgentConfig,
+    ConfigError,
+    load_config,
+)
 from .evaluation import accuracy, load_cases, run_eval
 from .knowledge import KnowledgeBase, load_knowledge_base
 from .schedule import AcademicSchedule
@@ -83,6 +90,8 @@ def ping_provider(cfg, provider: str) -> tuple[bool, str]:
             "https://api.cartesia.ai/voices",
             {"X-API-Key": key, "Cartesia-Version": "2025-04-16"},
         ),
+        # /models của OpenRouter không cần key, nên hỏi /key (401 nếu key sai).
+        "openrouter": (f"{OPENROUTER_BASE_URL}/key", {"Authorization": f"Bearer {key}"}),
     }
     url, headers = requests[provider]
     try:

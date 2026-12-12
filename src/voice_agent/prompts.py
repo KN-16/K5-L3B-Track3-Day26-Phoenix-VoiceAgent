@@ -26,6 +26,21 @@ IDLE_GOODBYE = {
     "en": "I haven't heard from you, so I'll end our conversation here. Thank you, goodbye!",
 }
 
+# Bài nâng cao E: chế độ realtime không có TTS riêng, nên câu cố định (chào, nhắc khi im lặng)
+# được gửi thành chỉ dẫn để chính model realtime đọc lên.
+SAY_VERBATIM = (
+    'Hãy nói với người dùng đúng nguyên văn câu sau, không thêm bớt và không gọi tool: "{text}"'
+)
+# Bài nâng cao E: chỉ thêm ở realtime. Đo thử phiên dd59aa46: model realtime nói câu đệm
+# "để mình tra tài liệu" (~4 s) rồi mới gọi tool, câu trả lời thật đến sau 6,7 s; khi từ chối thì
+# tự gợi ý chủ đề không có trong tài liệu.
+REALTIME_RULES = """
+{n}. Cần tra tool thì gọi tool ngay, không nói câu đệm như "để mình tra tài liệu" trước khi có kết
+   quả; câu đầu tiên bạn nói phải là câu trả lời. Khi từ chối, chỉ gợi ý hỏi về quy chế học vụ và
+   thủ tục sinh viên, không tự nêu chủ đề nào khác.
+Tool calls: call tools silently. Never speak a preamble or filler before or while calling a tool.
+Your first spoken words in a turn must be the answer built from the tool result."""
+
 # Bài nâng cao B: chỉ thêm khi bật tool lịch học vụ (SCHEDULE_PATH khác rỗng).
 SCHEDULE_RULES = """
 7. Hỏi hôm nay là ngày mấy, thứ mấy, bây giờ mấy giờ: gọi tool get_current_time.
@@ -54,4 +69,6 @@ Quy tắc trả lời:
 6. Nếu không nghe rõ hoặc câu hỏi mơ hồ, hỏi lại một câu ngắn để làm rõ."""
     if cfg.schedule_path is not None:
         prompt += SCHEDULE_RULES
+    if cfg.pipeline_mode == "realtime":
+        prompt += REALTIME_RULES.format(n=10 if cfg.schedule_path is not None else 7)
     return prompt
